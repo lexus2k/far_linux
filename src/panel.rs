@@ -103,6 +103,8 @@ impl ArchiveView {
             Some("An archive inside an archive is read-only.\nExtract it to change it.")
         } else if self.joined.is_some() {
             Some("A split archive is read-only.\nExtract it to change it.")
+        } else if self.format.read_only() {
+            Some("far can read this kind of archive but not change it.\nExtract it to change it.")
         } else {
             None
         }

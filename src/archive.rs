@@ -33,6 +33,9 @@ pub enum Format {
     TarBz2,
     TarXz,
     SevenZ,
+    /// Anything else 7-Zip reads, which it recognizes by content: rar, iso,
+    /// cab, deb, rpm, msi, single compressed files and more. Read-only.
+    Other,
 }
 
 /// All formats, in the order offered when creating an archive.
@@ -55,7 +58,13 @@ impl Format {
             Format::TarBz2 => "tar.bz2",
             Format::TarXz => "tar.xz",
             Format::SevenZ => "7z",
+            Format::Other => "",
         }
+    }
+
+    /// True for formats far can only read.
+    pub fn read_only(self) -> bool {
+        self == Format::Other
     }
 
     /// The program this format needs, if any.
@@ -63,7 +72,7 @@ impl Format {
         match self {
             Format::TarBz2 => Some("bzip2"),
             Format::TarXz => Some("xz"),
-            Format::SevenZ => Some("7z"),
+            Format::SevenZ | Format::Other => Some(seven_zip()),
             _ => None,
         }
     }
@@ -80,6 +89,18 @@ impl Format {
             _ => None,
         }
     }
+}
+
+/// The 7-Zip program: `7zz`, from 7-Zip itself, reads rar and newer methods,
+/// so it is preferred over p7zip's `7z`.
+pub fn seven_zip() -> &'static str {
+    static CHOSEN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    CHOSEN.get_or_init(|| {
+        ["7zz", "7z"]
+            .into_iter()
+            .find(|name| program_exists(name))
+            .unwrap_or("7z")
+    })
 }
 
 fn program_exists(name: &str) -> bool {
@@ -155,7 +176,7 @@ impl Level {
 /// Recognizes an archive by its file name.
 pub fn detect(path: &Path) -> Option<Format> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    let table: [(&str, Format); 12] = [
+    let table: [(&str, Format); 37] = [
         (".tar.gz", Format::TarGz),
         (".tgz", Format::TarGz),
         (".tar.bz2", Format::TarBz2),
@@ -167,12 +188,53 @@ pub fn detect(path: &Path) -> Option<Format> {
         (".zip", Format::Zip),
         (".jar", Format::Zip),
         (".apk", Format::Zip),
+        (".zipx", Format::Zip),
+        (".cbz", Format::Zip),
         (".7z", Format::SevenZ),
+        (".tar.z", Format::Other),
+        (".taz", Format::Other),
+        (".rar", Format::Other),
+        (".cbr", Format::Other),
+        (".iso", Format::Other),
+        (".cab", Format::Other),
+        (".deb", Format::Other),
+        (".rpm", Format::Other),
+        (".cpio", Format::Other),
+        (".wim", Format::Other),
+        (".msi", Format::Other),
+        (".dmg", Format::Other),
+        (".lzh", Format::Other),
+        (".lha", Format::Other),
+        (".arj", Format::Other),
+        (".squashfs", Format::Other),
+        (".xar", Format::Other),
+        (".chm", Format::Other),
+        (".gz", Format::Other),
+        (".bz2", Format::Other),
+        (".xz", Format::Other),
+        (".lzma", Format::Other),
+        (".z", Format::Other),
     ];
     table
         .iter()
         .find(|(suffix, _)| name.ends_with(suffix) && name.len() > suffix.len())
         .map(|(_, format)| *format)
+}
+
+/// Like `detect`, and also documents that are zip archives inside, such as
+/// `.docx` and `.epub`, which `Ctrl+PgDn` opens as archives while `Enter`
+/// leaves them to their application.
+pub fn detect_any(path: &Path) -> Option<Format> {
+    detect(path).or_else(|| {
+        let name = path.file_name()?.to_string_lossy().to_lowercase();
+        let zips = [
+            ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub", ".xpi", ".whl", ".nupkg",
+            ".war", ".ear", ".ipa", ".vsix", ".aar", ".kmz",
+        ];
+        zips.iter()
+            .any(|s| name.ends_with(s) && name.len() > s.len())
+            .then_some(Format::Zip)
+    })
 }
 
 /// One item stored in an archive.
@@ -474,7 +536,7 @@ fn list_zip(path: &Path) -> io::Result<Vec<ArcEntry>> {
 }
 
 fn run_7z(args: &[&std::ffi::OsStr], cwd: Option<&Path>) -> io::Result<String> {
-    let mut command = Command::new("7z");
+    let mut command = Command::new(seven_zip());
     command.args(args).stdin(Stdio::null());
     if let Some(dir) = cwd {
         command.current_dir(dir);
@@ -544,8 +606,10 @@ fn list_7z(path: &Path) -> io::Result<Vec<ArcEntry>> {
                 "Folder" => entry.is_dir = value == "+",
                 "Attributes" => {
                     entry.is_dir |= value.starts_with('D');
-                    entry.is_link |= value.contains(" lrwx");
+                    entry.is_link |= value.contains(" l");
                 }
+                // Formats that keep links apart from the attributes.
+                "Symbolic Link" | "Hard Link" | "Link" => entry.is_link |= !value.is_empty(),
                 _ => {}
             }
         }
@@ -561,7 +625,7 @@ fn list_7z(path: &Path) -> io::Result<Vec<ArcEntry>> {
 pub fn list(path: &Path, format: Format) -> io::Result<Vec<ArcEntry>> {
     match format {
         Format::Zip => list_zip(path),
-        Format::SevenZ => list_7z(path),
+        Format::SevenZ | Format::Other => list_7z(path),
         _ => list_tar(path, format),
     }
 }
@@ -912,7 +976,10 @@ fn extract_tar<U: OpUi>(
         };
         let Some(name) = tar_entry_name(&file) else {
             let raw = String::from_utf8_lossy(&file.path_bytes()).into_owned();
-            fail(ctx, Path::new(&raw), &invalid("unsafe name in the archive"))?;
+            // `tar czf x.tgz .` stores the folder itself as `./`.
+            if !raw.split('/').all(|part| part.is_empty() || part == ".") {
+                fail(ctx, Path::new(&raw), &invalid("unsafe name in the archive"))?;
+            }
             continue;
         };
         if !request.wanted(&name) {
@@ -954,11 +1021,46 @@ fn extract_tar<U: OpUi>(
     Ok(Ok(()))
 }
 
+/// Extracts through 7-Zip. Only entries with safe names that are asked for
+/// are named to it, files and links by exact name, so nothing else comes out.
+/// Links come out in a second run, after every file, so no file can be
+/// written through a link from the same archive, and a link that lies under
+/// another link is refused. This does not depend on what 7-Zip itself checks.
 fn extract_7z<U: OpUi>(
     ctx: &mut Ctx<U>,
     path: &Path,
     request: &ExtractRequest,
 ) -> Result<io::Result<()>, Cancelled> {
+    let all = match list_7z(path) {
+        Ok(all) => all,
+        Err(e) => return Ok(Err(e)),
+    };
+    let wanted: Vec<&ArcEntry> = all.iter().filter(|e| request.wanted(&e.path)).collect();
+    let links: Vec<&str> = wanted
+        .iter()
+        .filter(|e| e.is_link)
+        .map(|e| e.path.as_str())
+        .collect();
+    let mut files = Vec::new();
+    let mut safe_links = Vec::new();
+    let mut folders = Vec::new();
+    let mut refused = Vec::new();
+    for entry in &wanted {
+        let name = entry.path.as_str();
+        let under_link = links.iter().any(|l| *l != name && is_under(name, l));
+        if under_link || name.contains(['\n', '\r']) {
+            fail(ctx, Path::new(name), &invalid("unsafe name in the archive"))?;
+            if under_link {
+                refused.push(name);
+            }
+        } else if entry.is_link {
+            safe_links.push(name);
+        } else if entry.is_dir {
+            folders.push(name);
+        } else {
+            files.push(name);
+        }
+    }
     if let Err(e) = fs::create_dir_all(&request.dest) {
         return Ok(Err(e));
     }
@@ -967,32 +1069,139 @@ fn extract_7z<U: OpUi>(
         return Ok(Err(e));
     }
     let result = (|| -> Result<io::Result<()>, Cancelled> {
-        let out = format!("-o{}", temp.display());
-        let mut args: Vec<&std::ffi::OsStr> = vec![
-            os("x"),
-            os("-y"),
-            os("-spd"),
-            os(&out),
-            os("--"),
-            path.as_os_str(),
-        ];
-        args.extend(request.items.iter().map(|item| os(item)));
-        if let Err(e) = run_7z(&args, None) {
-            return Ok(Err(e));
+        // Folders, even empty ones, are made here; naming one to 7-Zip would
+        // bring out everything under it.
+        for folder in &folders {
+            if let Err(e) = fs::create_dir_all(temp.join(folder)) {
+                return Ok(Err(e));
+            }
         }
+        // A name also brings out what lies under it, so each run excludes
+        // the refused entries, and the first run the links as well.
+        let first_out: Vec<&str> = refused.iter().chain(&safe_links).copied().collect();
+        let runs = [(&files, &first_out), (&safe_links, &refused)];
+        for (index, (names, excluded)) in runs.into_iter().enumerate() {
+            if names.is_empty() {
+                continue;
+            }
+            let write_list = |tag: &str, names: &[&str]| -> io::Result<PathBuf> {
+                let list = temp_beside(&request.dest.join(format!("{tag}{index}")));
+                fs::write(
+                    &list,
+                    names.iter().map(|n| format!("{n}\n")).collect::<String>(),
+                )?;
+                Ok(list)
+            };
+            let lists = write_list("in", names).and_then(|inside| {
+                let outside = if excluded.is_empty() {
+                    None
+                } else {
+                    Some(write_list("out", excluded)?)
+                };
+                Ok((inside, outside))
+            });
+            let (inside, outside) = match lists {
+                Ok(lists) => lists,
+                Err(e) => return Ok(Err(e)),
+            };
+            let out = format!("-o{}", temp.display());
+            let mut listed = std::ffi::OsString::from("@");
+            listed.push(&inside);
+            let mut args: Vec<&std::ffi::OsStr> =
+                vec![os("x"), os("-y"), os("-spd"), os("-scsUTF-8"), os(&out)];
+            let mut exclude = std::ffi::OsString::from("-x@");
+            if let Some(outside) = &outside {
+                exclude.push(outside);
+                args.push(&exclude);
+            }
+            args.extend([os("--"), path.as_os_str(), &listed]);
+            let ran = run_7z(&args, None);
+            let _ = fs::remove_file(&inside);
+            if let Some(outside) = &outside {
+                let _ = fs::remove_file(outside);
+            }
+            if let Err(e) = ran {
+                return Ok(Err(e));
+            }
+        }
+        // Only permission bits: an archive must not create setuid programs.
+        strip_special_bits(&temp);
         // Moving with the shared code gives the usual overwrite questions.
         let from = temp.join(&request.base);
         let names = match fs::read_dir(&from) {
             Ok(names) => names,
             Err(e) => return Ok(Err(e)),
         };
+        let (done, skipped) = (ctx.done, ctx.skipped);
         for name in names.flatten() {
             fsops::move_one(ctx, &name.path(), &request.dest.join(name.file_name()))?;
+        }
+        // A folder moves in one step; count what came out of the archive.
+        if ctx.skipped == skipped {
+            let count = files
+                .iter()
+                .chain(&safe_links)
+                .chain(&folders)
+                .filter(|n| request.target(n).is_some())
+                .count();
+            ctx.done = done + count as u64;
         }
         Ok(Ok(()))
     })();
     let _ = fs::remove_dir_all(&temp);
     result
+}
+
+/// Clears setuid, setgid and sticky bits under `dir`, not following links.
+fn strip_special_bits(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(names) = fs::read_dir(dir) else {
+        return;
+    };
+    for name in names.flatten() {
+        let path = name.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o7000 != 0 {
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o777));
+        }
+        if meta.is_dir() {
+            strip_special_bits(&path);
+        }
+    }
+}
+
+/// True when some wanted zip entry uses a method the built-in reader lacks,
+/// such as LZMA, bzip2 or Deflate64, which 7-Zip reads.
+fn zip_needs_7z(path: &Path, request: &ExtractRequest) -> bool {
+    let Ok(mut archive) = File::open(path).and_then(|f| ZipArchive::new(f).map_err(invalid)) else {
+        return false;
+    };
+    (0..archive.len()).any(|i| {
+        archive.by_index_raw(i).is_ok_and(|file| {
+            let wanted = zip_entry_name(&file).is_some_and(|n| request.wanted(&n));
+            wanted
+                && !matches!(
+                    file.compression(),
+                    zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+                )
+                && !file.encrypted()
+        })
+    })
+}
+
+/// The answer to a change of an archive far can only read.
+fn refuse_read_only<U: OpUi>(path: &Path, ui: &mut U) -> OpSummary {
+    ui.error(path, "far can read this kind of archive but not change it");
+    OpSummary {
+        skipped: 1,
+        ..OpSummary::default()
+    }
 }
 
 /// Extracts from an archive, asking about existing files through `ui`.
@@ -1011,8 +1220,11 @@ pub fn extract<U: OpUi>(
         }
     }
     let result = match format {
+        Format::Zip if zip_needs_7z(path, request) && program_exists(seven_zip()) => {
+            extract_7z(&mut ctx, path, request)
+        }
         Format::Zip => extract_zip(&mut ctx, path, request),
-        Format::SevenZ => extract_7z(&mut ctx, path, request),
+        Format::SevenZ | Format::Other => extract_7z(&mut ctx, path, request),
         _ => extract_tar(&mut ctx, path, format, request),
     };
     let result = report_outcome(&mut ctx, path, result);
@@ -1333,7 +1545,7 @@ pub fn test(path: &Path, format: Format) -> io::Result<u64> {
             }
             Ok(count)
         }
-        Format::SevenZ => {
+        Format::SevenZ | Format::Other => {
             run_7z(&[os("t"), os("-spd"), os("--"), path.as_os_str()], None)?;
             Ok(list_7z(path)?.len() as u64)
         }
@@ -1764,6 +1976,9 @@ pub fn add_with<U: OpUi>(
     level: Level,
     ui: &mut U,
 ) -> OpSummary {
+    if format.read_only() {
+        return refuse_read_only(path, ui);
+    }
     let mut ctx = Ctx::new(ui, false);
     let mut totals = Totals::default();
     {
@@ -1893,6 +2108,9 @@ pub fn update_file<U: OpUi>(
     source: &Path,
     ui: &mut U,
 ) -> OpSummary {
+    if format.read_only() {
+        return refuse_read_only(path, ui);
+    }
     let mut ctx = Ctx::new(ui, false);
     ctx.overwrite_all = Some(true);
     let result = add_inner(
@@ -1967,6 +2185,9 @@ pub fn stem(name: &str) -> &str {
 
 /// Creates a folder inside an archive.
 pub fn make_folder<U: OpUi>(path: &Path, format: Format, name: &str, ui: &mut U) -> OpSummary {
+    if format.read_only() {
+        return refuse_read_only(path, ui);
+    }
     let mut ctx = Ctx::new(ui, false);
     let items = vec![NewItem {
         source: None,
@@ -1983,6 +2204,9 @@ pub fn make_folder<U: OpUi>(path: &Path, format: Format, name: &str, ui: &mut U)
 
 /// Removes items, and everything under them, from an archive.
 pub fn delete<U: OpUi>(path: &Path, format: Format, names: &[String], ui: &mut U) -> OpSummary {
+    if format.read_only() {
+        return refuse_read_only(path, ui);
+    }
     let mut ctx = Ctx::new(ui, false);
     let result = if format == Format::SevenZ {
         let mut args: Vec<&std::ffi::OsStr> =
@@ -2901,5 +3125,204 @@ mod tests {
         let dir = scratch.keep();
         assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "x");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Runs 7-Zip in `dir` to build a test archive; false when it is missing.
+    fn seven(dir: &Path, args: &[&str]) -> bool {
+        if !program_exists(seven_zip()) {
+            return false;
+        }
+        let ok = Command::new(seven_zip())
+            .args(args)
+            .current_dir(dir)
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "7z {args:?}");
+        true
+    }
+
+    #[test]
+    fn seven_zip_entries_under_a_link_are_refused_and_links_come_last() {
+        let d = TestDir::new("7zlink");
+        let outside = d.p("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("x.txt"), "keep").unwrap();
+        let src = d.p("src");
+        fs::create_dir_all(src.join("d")).unwrap();
+        // p7zip stores a link as a link only when it meets it in a folder.
+        std::os::unix::fs::symlink("../../outside", src.join("d/door")).unwrap();
+        fs::write(src.join("d/evil"), "bad").unwrap();
+        fs::write(src.join("d/plain.txt"), "ok").unwrap();
+        let archive = d.p("evil.7z");
+        let name = archive.to_str().unwrap();
+        if !seven(&src, &["a", "-bd", name, "d"]) {
+            return;
+        }
+        // Rename `evil` so that it lies under the link.
+        assert!(seven(&src, &["rn", "-bd", name, "d/evil", "d/door/evil"]));
+        let listed = list(&archive, Format::SevenZ).unwrap();
+        assert!(
+            listed.iter().any(|e| e.path == "d/door" && e.is_link),
+            "{listed:?}"
+        );
+        let dest = d.p("dest");
+        let mut ui = Ui::default();
+        let summary = extract(&archive, Format::SevenZ, &all_to(&dest), &mut ui);
+        assert_eq!(ui.errors.len(), 1, "{:?}", ui.errors);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(
+            fs::read_dir(&outside).unwrap().count(),
+            1,
+            "nothing new outside"
+        );
+        assert_eq!(fs::read_to_string(outside.join("x.txt")).unwrap(), "keep");
+        let door = fs::symlink_metadata(dest.join("d/door")).unwrap();
+        assert!(door.file_type().is_symlink());
+        assert_eq!(fs::read_to_string(dest.join("d/plain.txt")).unwrap(), "ok");
+    }
+
+    #[test]
+    fn seven_zip_extraction_drops_setuid_and_counts_every_item() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TestDir::new("7zsuid");
+        let src = d.p("src");
+        fs::create_dir_all(src.join("dir/empty")).unwrap();
+        fs::write(src.join("dir/run"), "x").unwrap();
+        fs::set_permissions(src.join("dir/run"), fs::Permissions::from_mode(0o4755)).unwrap();
+        fs::write(src.join("dir/b.txt"), "b").unwrap();
+        let archive = d.p("a.7z");
+        if !seven(&src, &["a", "-bd", archive.to_str().unwrap(), "dir"]) {
+            return;
+        }
+        let dest = d.p("dest");
+        let mut ui = Ui::default();
+        let summary = extract(&archive, Format::SevenZ, &all_to(&dest), &mut ui);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+        assert_eq!(summary.done, 4, "dir, dir/empty, dir/run, dir/b.txt");
+        let mode = fs::metadata(dest.join("dir/run"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7000, 0, "{mode:o}");
+        assert!(dest.join("dir/empty").is_dir());
+        // Part of it, from inside the archive's folder, as F5 there does.
+        let part = d.p("part");
+        let request = ExtractRequest {
+            items: vec!["dir/b.txt".into()],
+            base: "dir".into(),
+            dest: part.clone(),
+        };
+        extract(&archive, Format::SevenZ, &request, &mut ui);
+        assert_eq!(fs::read_to_string(part.join("b.txt")).unwrap(), "b");
+        assert_eq!(fs::read_dir(&part).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn other_formats_read_through_seven_zip_and_refuse_changes() {
+        let d = TestDir::new("other");
+        let file = d.p("notes.txt");
+        fs::write(&file, "hello").unwrap();
+        if !program_exists(seven_zip()) || !program_exists("gzip") {
+            return;
+        }
+        let status = Command::new("gzip").arg("-k").arg(&file).status().unwrap();
+        assert!(status.success());
+        let gz = d.p("notes.txt.gz");
+        assert_eq!(detect(&gz), Some(Format::Other));
+        let listed = list(&gz, Format::Other).unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let dest = d.p("dest");
+        let mut ui = Ui::default();
+        let summary = extract(&gz, Format::Other, &all_to(&dest), &mut ui);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+        assert_eq!(summary.done, 1);
+        assert_eq!(
+            fs::read_to_string(dest.join(&listed[0].path)).unwrap(),
+            "hello"
+        );
+        assert_eq!(test(&gz, Format::Other).unwrap(), 1);
+        let before = fs::read(&gz).unwrap();
+        for summary in [
+            add(&gz, Format::Other, "", std::slice::from_ref(&file), &mut ui),
+            delete(&gz, Format::Other, &[listed[0].path.clone()], &mut ui),
+            make_folder(&gz, Format::Other, "x", &mut ui),
+            update_file(&gz, Format::Other, "", &file, &mut ui),
+        ] {
+            assert_eq!(summary.skipped, 1);
+        }
+        assert_eq!(fs::read(&gz).unwrap(), before);
+    }
+
+    #[test]
+    fn zip_methods_the_reader_lacks_go_through_seven_zip() {
+        let d = TestDir::new("lzmazip");
+        let src = d.p("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), "x".repeat(1000)).unwrap();
+        let archive = d.p("a.zip");
+        if !seven(
+            &src,
+            &[
+                "a",
+                "-bd",
+                "-tzip",
+                "-mm=LZMA",
+                archive.to_str().unwrap(),
+                "a.txt",
+            ],
+        ) {
+            return;
+        }
+        let dest = d.p("dest");
+        let mut ui = Ui::default();
+        let request = all_to(&dest);
+        assert!(zip_needs_7z(&archive, &request));
+        extract(&archive, Format::Zip, &request, &mut ui);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+        assert_eq!(
+            fs::read_to_string(dest.join("a.txt")).unwrap(),
+            "x".repeat(1000)
+        );
+    }
+
+    #[test]
+    fn a_tar_of_dot_extracts_without_complaint() {
+        let d = TestDir::new("dottar");
+        let archive = d.p("dot.tar");
+        hostile_tar(
+            &archive,
+            &[
+                ("./", tar::EntryType::Directory, "", b""),
+                ("./a.txt", tar::EntryType::Regular, "", b"a"),
+            ],
+        );
+        let dest = d.p("dest");
+        let mut ui = Ui::default();
+        let summary = extract(&archive, Format::Tar, &all_to(&dest), &mut ui);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+        assert_eq!(summary.skipped, 0);
+        assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap(), "a");
+    }
+
+    #[test]
+    fn more_archive_names_are_recognized() {
+        for (name, format) in [
+            ("a.rar", Some(Format::Other)),
+            ("a.ISO", Some(Format::Other)),
+            ("a.deb", Some(Format::Other)),
+            ("a.txt.gz", Some(Format::Other)),
+            ("a.tar.gz", Some(Format::TarGz)),
+            ("a.tar.xz", Some(Format::TarXz)),
+            ("a.zipx", Some(Format::Zip)),
+            ("a.docx", None),
+            (".gz", None),
+        ] {
+            assert_eq!(detect(Path::new(name)), format, "{name}");
+        }
+        assert_eq!(detect_any(Path::new("report.docx")), Some(Format::Zip));
+        assert_eq!(detect_any(Path::new("a.rar")), Some(Format::Other));
+        assert_eq!(detect_any(Path::new("a.txt")), None);
+        assert!(Format::Other.read_only() && !Format::Zip.read_only());
     }
 }

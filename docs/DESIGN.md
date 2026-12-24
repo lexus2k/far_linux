@@ -44,6 +44,16 @@ the system tools, and 7z is driven through its command line, because no pure Rus
 writer was needed badly enough to add one. A missing tool gives a message, not a
 failure at build time.
 
+**7-Zip reads the rest, read-only.** `Format::Other` is any archive 7-Zip
+recognizes by content, chosen by extension in `detect`. Listing, testing and
+extraction go through `list_7z` and `extract_7z`; every change refuses it in
+`archive.rs` itself and through `ArchiveView::read_only` in the app. Zip entries
+with a method the `zip` crate lacks also go to 7-Zip. `extract_7z` does not trust
+7-Zip with untrusted names: it passes exact names with `-spd` from list files,
+files in one run and links in a second, excludes entries under a link because a
+named path also brings out what lies under it, makes folders itself, and clears
+setuid bits before moving the result into place.
+
 **Archive names are untrusted.** `safe_name` rejects absolute paths and `..`.
 Symbolic links are created after all files, parents are checked for links before
 each write, hard links must stay inside the destination, and modes are masked to

@@ -62,8 +62,18 @@ Press F1 in the program for the full list.
 
 ## Archives
 
-Zip, tar, tar.gz, tar.bz2, tar.xz and 7z work. Tar.bz2 and tar.xz use the `bzip2`
-and `xz` programs, and 7z uses `7z`. Zip, tar and tar.gz need nothing installed.
+Zip, tar, tar.gz, tar.bz2, tar.xz and 7z can be read and changed. Tar.bz2 and
+tar.xz use the `bzip2` and `xz` programs, and 7z uses 7-Zip. Zip, tar and tar.gz
+need nothing installed. Zip entries compressed with methods other than deflate,
+such as LZMA, bzip2 or Deflate64, are extracted with 7-Zip.
+
+Everything else 7-Zip reads opens read-only, as Far's ArcLite opens it: rar, iso,
+cab, deb, rpm, cpio, wim, msi, dmg, lzh, arj, squashfs, xar, chm and single
+compressed files such as `.gz`, `.bz2` and `.xz`. far prefers `7zz`, from the
+`7zip` package, over p7zip's `7z`, because p7zip unpacks rar only with the
+separate `p7zip-rar` package. `Ctrl+PgDn` also opens documents that are zip
+archives inside, such as `.docx`, `.odt` and `.epub`, which `Enter` leaves to
+their application.
 
 | Key | Action |
 |---|---|
@@ -73,7 +83,7 @@ and `xz` programs, and 7z uses `7z`. Zip, tar and tar.gz need nothing installed.
 | `Shift+F2` | Extract the chosen archives |
 | `Shift+F3` | Archive commands: test the archive |
 | `F3`, `F4` | Inside an archive: view or edit a temporary copy |
-| `F5` | Inside an archive: extract. Otherwise, with an archive on the other panel: add to it |
+| `F5` | Inside an archive: extract. Otherwise, with an archive on the other panel, the Copy dialog offers its path, and leaving it unchanged adds to the archive |
 | `F6` | The same, then remove the originals |
 | `F7`, `F8` | Inside an archive: make a folder, delete |
 
@@ -82,7 +92,9 @@ name's extension, or from the archiver chosen, which also changes the extension.
 Compression level runs from Store to Ultra: bzip2 and xz cannot store, so Store is
 their fastest level, and zip and gzip stop at 9. Changing an archive writes a new file and renames it into place, so a
 failure leaves the original intact. Names that would leave the destination are
-refused, and extraction does not follow links or create setuid files.
+refused, and extraction does not follow links or create setuid files. With 7-Zip,
+far names each wanted file to it and unpacks links in a second run, after the
+files, so this holds whatever the 7-Zip version checks itself.
 
 Split into volumes in `Shift+F1` cuts a new archive into `name.zip.001`, `.002`
 and so on, of the size given, such as `700M`. It works for every format, as
@@ -94,8 +106,9 @@ An archive inside an archive opens from a temporary copy, shown as
 `outer.tar:/lib/inner.zip:/`, and `..` at its top returns to the outer one. It is
 read-only: view, extract and search it, or extract it to change it.
 
-Limits: password protected archives, rar and renaming inside an archive are not
-supported. Listing and testing run in the foreground and cannot be cancelled, so
+Limits: password protected archives, changing rar and the other read-only types,
+and renaming inside an archive are not supported. `.tar.zst` and `.tar.lz4` are
+not opened. Listing and testing run in the foreground and cannot be cancelled, so
 a large compressed tar can pause the program. Esc does not stop a 7z command once
 it has started.
 

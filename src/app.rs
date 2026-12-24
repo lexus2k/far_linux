@@ -1115,7 +1115,7 @@ impl App {
             if entry.is_dir {
                 self.panel().enter_archive_folder(&entry.name);
             } else if use_assoc && self.run_association(Slot::CtrlPgDn)? {
-            } else if let Some(format) = archive::detect(Path::new(&entry.raw)) {
+            } else if let Some(format) = archive::detect_any(Path::new(&entry.raw)) {
                 let _ = self.enter_nested_archive(format);
             }
         } else if entry.is_dir {
@@ -1124,7 +1124,7 @@ impl App {
         } else if use_assoc && self.run_association(Slot::CtrlPgDn)? {
         } else {
             let path = self.panels[self.active].entry_path(&entry);
-            if let Some(format) = archive::detect(&path) {
+            if let Some(format) = archive::detect_any(&path) {
                 let _ = self.enter_archive(&path, format);
             } else if let Some(format) = archive::detect_volumes(&path) {
                 let _ = self.enter_split_archive(&path, format);
@@ -2524,9 +2524,6 @@ impl App {
         if self.panels[self.active].archive.is_some() {
             return self.extract_from_panel(false);
         }
-        if !here && self.panels[1 - self.active].archive.is_some() {
-            return self.add_to_passive(false);
-        }
         let sources: Vec<PathBuf> = if here {
             self.panels[self.active]
                 .current_path()
@@ -2553,6 +2550,10 @@ impl App {
             return Ok(());
         }
         let target = form.text(0);
+        // The other panel's archive, unedited: add to it, as Far does.
+        if !here && target == default && self.panels[1 - self.active].archive.is_some() {
+            return self.add_to_passive(false);
+        }
         if here && target == default && !sources[0].to_str().is_some() {
             // The box shows a lossy name. Unedited, it would name another file.
             return Ok(());
@@ -2574,9 +2575,6 @@ impl App {
     fn move_dialog(&mut self, here: bool) -> io::Result<()> {
         if self.panels[self.active].archive.is_some() {
             return self.extract_from_panel(true);
-        }
-        if !here && self.panels[1 - self.active].archive.is_some() {
-            return self.add_to_passive(true);
         }
         let sources: Vec<PathBuf> = if here {
             self.panels[self.active]
@@ -2609,6 +2607,9 @@ impl App {
         };
         if target.is_empty() {
             return Ok(());
+        }
+        if !here && target == default && self.panels[1 - self.active].archive.is_some() {
+            return self.add_to_passive(true);
         }
         if here && target == default && !sources[0].to_str().is_some() {
             // The box shows a lossy name. Unedited, it would rename the file.
@@ -3077,14 +3078,7 @@ impl App {
         } else {
             "Add to archive"
         };
-        let lines = vec![
-            format!("{verb}: {}", Self::describe(&sources)),
-            self.other_path(),
-        ];
-        let answer = dialog::message(&mut self.tui, verb, &lines, &["OK", "Cancel"], false)?;
-        if answer != Some(0) {
-            return Ok(());
-        }
+        // The Copy or Move dialog, left on the archive, was the confirmation.
         let summary = self.run_op(verb, move |ui| {
             add_then_remove(
                 &file,
