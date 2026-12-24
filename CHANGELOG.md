@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Added
+
+- Rar, iso, cab, deb, rpm, cpio, wim, msi, dmg, lzh, arj, squashfs, xar, chm
+  and single compressed files such as `.gz` open as read-only archives through
+  7-Zip, as Far's ArcLite opens them. `7zz` is preferred over p7zip's `7z`,
+  because it unpacks rar. `Ctrl+PgDn` also opens `.docx`, `.odt`, `.epub` and
+  other documents that are zip archives inside.
+
+### Changed
+
+- `F5` and `F6` with an archive on the other panel show the usual Copy and
+  Rename or move dialog, with the archive's path as the target. Left
+  unchanged, it adds to the archive as before, and a folder typed after the
+  archive's path adds into that folder; any other path copies or moves there,
+  and a bare name copies beside the file under that name. Before, a confirmation offered no way to change the target.
+
+### Fixed
+
+- Zip entries compressed with LZMA, bzip2 or Deflate64 are extracted with
+  7-Zip instead of failing with "compression method not supported".
+- Testing a zip that holds LZMA, bzip2 or Deflate64 entries uses 7-Zip, so
+  `F6` into such an archive removes its sources again.
+- Create archive no longer takes a name such as `logs.gz` for a read-only
+  type.
+- A tar made with `tar czf x.tgz .` no longer reports its `./` entry as an
+  unsafe name on every extraction.
+- 7z extraction counts every item instead of one per top folder, and names
+  each file to 7-Zip and unpacks links last, so a hostile archive cannot
+  write through a link it contains, and setuid bits are dropped.
+
 ## 0.8.0 - 2026-11-24
 
 ### Added

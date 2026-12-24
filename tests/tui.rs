@@ -763,7 +763,8 @@ fn f6_to_an_archive_on_the_other_panel_moves_the_files() {
     s.keys(&["Enter"]);
     s.wait("seed.txt.zip:/");
     s.keys(&["Tab", "Down", "F6"]);
-    s.wait("Move to archive");
+    s.wait("Rename or move");
+    s.wait("seed.txt.zip:/");
     s.keys(&["Enter"]);
     s.wait_file(&s.p("left/move.txt"), false);
     let entries =
@@ -1363,7 +1364,8 @@ fn moving_a_full_folder_into_an_archive_does_not_ask_about_deleting_it() {
     s.keys(&["Enter"]);
     s.wait("seed.txt.zip:/");
     s.keys(&["Tab", "Down", "F6"]);
-    s.wait("Move to archive");
+    s.wait("Rename or move");
+    s.wait("seed.txt.zip:/");
     s.keys(&["Enter"]);
     s.wait_file(&s.p("left/full"), false);
     assert!(!s.screen().contains("will be deleted"), "{}", s.screen());
@@ -2491,4 +2493,125 @@ fn an_archive_copy_changed_after_leaving_is_still_offered_back() {
         );
         std::thread::sleep(Duration::from_millis(30));
     }
+}
+
+#[test]
+fn f5_toward_an_archive_offers_its_path_and_an_edited_path_copies_there() {
+    let Some(s) = Session::start(|root| {
+        fs::write(root.join("left/one.txt"), "1").unwrap();
+        fs::write(root.join("left/two.txt"), "2").unwrap();
+        fs::create_dir(root.join("left/elsewhere")).unwrap();
+        fs::write(root.join("right/seed.txt"), "s").unwrap();
+    }) else {
+        return;
+    };
+    s.wait("one.txt");
+    s.keys(&["Tab"]);
+    s.wait("seed.txt");
+    s.keys(&["Down", "S-F1"]);
+    s.wait("Archive path");
+    s.keys(&["Enter"]);
+    s.wait_file(&s.p("right/seed.txt.zip"), true);
+    s.wait("2 files");
+    s.keys(&["Enter"]);
+    s.wait("seed.txt.zip:/");
+    // Unchanged, the archive's path adds the file to it.
+    s.keys(&["Tab", "End"]);
+    s.wait("two.txt");
+    s.keys(&["F5"]);
+    s.wait("Copy two.txt to:");
+    s.wait("seed.txt.zip:/");
+    s.keys(&["Enter"]);
+    s.wait_gone("Copy two.txt to:");
+    let names = || -> Vec<String> {
+        far_linux::archive::list(&s.p("right/seed.txt.zip"), far_linux::archive::Format::Zip)
+            .map(|l| l.into_iter().map(|e| e.path).collect())
+            .unwrap_or_default()
+    };
+    let start = Instant::now();
+    while !names().contains(&"two.txt".to_string()) {
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", names());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(s.p("left/two.txt").exists(), "copying keeps the source");
+    // Edited, it is an ordinary copy to that path. Keys sent while the
+    // operation runs are lost, so wait for the archive panel's new footer.
+    s.wait("2 bytes, 2 files, 0 folders");
+    s.keys(&["Up", "F5"]);
+    s.wait("Copy one.txt to:");
+    s.keys(&["C-y"]);
+    let dest = s.p("left/elsewhere");
+    s.text(&format!("{}/", dest.display()));
+    s.keys(&["Enter"]);
+    s.wait_file(&s.p("left/elsewhere/one.txt"), true);
+    assert!(!names().contains(&"one.txt".to_string()), "{:?}", names());
+    // A bare new name copies beside it under that name, as in Far.
+    s.wait("2 bytes, 2 files, 1 folders");
+    s.keys(&["F5"]);
+    s.wait("Copy one.txt to:");
+    s.keys(&["C-y"]);
+    s.text("renamed.txt");
+    s.keys(&["Enter"]);
+    s.wait_file(&s.p("left/renamed.txt"), true);
+    assert_eq!(fs::read_to_string(s.p("left/renamed.txt")).unwrap(), "1");
+    assert!(
+        !names().contains(&"renamed.txt".to_string()),
+        "{:?}",
+        names()
+    );
+    // A folder typed inside the archive's path adds there.
+    s.wait("3 bytes, 3 files, 1 folders");
+    s.keys(&["F5"]);
+    s.wait("Copy one.txt to:");
+    s.keys(&["End"]);
+    s.text("inner");
+    s.keys(&["Enter"]);
+    let start = Instant::now();
+    while !names().contains(&"inner/one.txt".to_string()) {
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", names());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(!s.p("left/seed.txt.zip:").exists());
+}
+
+#[test]
+fn a_compressed_file_opens_as_a_read_only_archive_and_extracts() {
+    let have = |p: &str| {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("command -v {p}"))
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !(have("gzip") && (have("7z") || have("7zz"))) {
+        return;
+    }
+    let Some(s) = Session::start(|root| {
+        fs::write(root.join("left/report.txt"), "zipped text").unwrap();
+        let status = std::process::Command::new("gzip")
+            .arg(root.join("left/report.txt"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }) else {
+        return;
+    };
+    s.wait("report.txt.gz");
+    s.keys(&["Down", "Enter"]);
+    s.wait("report.txt.gz:/");
+    s.keys(&["Down", "F5"]);
+    s.wait("Extract report.txt to:");
+    s.keys(&["Enter"]);
+    let out = s.p("right/report.txt");
+    s.wait_file(&out, true);
+    let start = Instant::now();
+    while fs::read_to_string(&out).unwrap_or_default() != "zipped text" {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // Changing it is refused, with the reason.
+    s.wait("report.txt.gz:/");
+    s.keys(&["F8"]);
+    s.wait("can read this kind of archive but not change it");
+    s.keys(&["Enter"]);
 }
