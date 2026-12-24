@@ -2545,6 +2545,33 @@ fn f5_toward_an_archive_offers_its_path_and_an_edited_path_copies_there() {
     s.keys(&["Enter"]);
     s.wait_file(&s.p("left/elsewhere/one.txt"), true);
     assert!(!names().contains(&"one.txt".to_string()), "{:?}", names());
+    // A bare new name copies beside it under that name, as in Far.
+    s.wait("2 bytes, 2 files, 1 folders");
+    s.keys(&["F5"]);
+    s.wait("Copy one.txt to:");
+    s.keys(&["C-y"]);
+    s.text("renamed.txt");
+    s.keys(&["Enter"]);
+    s.wait_file(&s.p("left/renamed.txt"), true);
+    assert_eq!(fs::read_to_string(s.p("left/renamed.txt")).unwrap(), "1");
+    assert!(
+        !names().contains(&"renamed.txt".to_string()),
+        "{:?}",
+        names()
+    );
+    // A folder typed inside the archive's path adds there.
+    s.wait("3 bytes, 3 files, 1 folders");
+    s.keys(&["F5"]);
+    s.wait("Copy one.txt to:");
+    s.keys(&["End"]);
+    s.text("inner");
+    s.keys(&["Enter"]);
+    let start = Instant::now();
+    while !names().contains(&"inner/one.txt".to_string()) {
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", names());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(!s.p("left/seed.txt.zip:").exists());
 }
 
 #[test]

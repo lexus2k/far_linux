@@ -83,7 +83,7 @@ their application.
 | `Shift+F2` | Extract the chosen archives |
 | `Shift+F3` | Archive commands: test the archive |
 | `F3`, `F4` | Inside an archive: view or edit a temporary copy |
-| `F5` | Inside an archive: extract. Otherwise, with an archive on the other panel, the Copy dialog offers its path, and leaving it unchanged adds to the archive |
+| `F5` | Inside an archive: extract. Otherwise, with an archive on the other panel, the Copy dialog offers its path: unchanged, or with a folder added after it, it adds to the archive; any other path copies there, and a bare name copies beside the file under that name |
 | `F6` | The same, then remove the originals |
 | `F7`, `F8` | Inside an archive: make a folder, delete |
 

@@ -14,13 +14,18 @@
 
 - `F5` and `F6` with an archive on the other panel show the usual Copy and
   Rename or move dialog, with the archive's path as the target. Left
-  unchanged, it adds to the archive as before; edited, it copies or moves to
-  the path typed. Before, a confirmation offered no way to change the target.
+  unchanged, it adds to the archive as before, and a folder typed after the
+  archive's path adds into that folder; any other path copies or moves there,
+  and a bare name copies beside the file under that name. Before, a confirmation offered no way to change the target.
 
 ### Fixed
 
 - Zip entries compressed with LZMA, bzip2 or Deflate64 are extracted with
   7-Zip instead of failing with "compression method not supported".
+- Testing a zip that holds LZMA, bzip2 or Deflate64 entries uses 7-Zip, so
+  `F6` into such an archive removes its sources again.
+- Create archive no longer takes a name such as `logs.gz` for a read-only
+  type.
 - A tar made with `tar czf x.tgz .` no longer reports its `./` entry as an
   unsafe name on every extraction.
 - 7z extraction counts every item instead of one per top folder, and names

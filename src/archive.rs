@@ -173,52 +173,60 @@ impl Level {
     }
 }
 
+/// Archive name endings, longest forms first, as `detect` and `stem` use them.
+const SUFFIXES: [(&str, Format); 37] = [
+    (".tar.gz", Format::TarGz),
+    (".tgz", Format::TarGz),
+    (".tar.bz2", Format::TarBz2),
+    (".tbz2", Format::TarBz2),
+    (".tbz", Format::TarBz2),
+    (".tar.xz", Format::TarXz),
+    (".txz", Format::TarXz),
+    (".tar", Format::Tar),
+    (".zip", Format::Zip),
+    (".jar", Format::Zip),
+    (".apk", Format::Zip),
+    (".zipx", Format::Zip),
+    (".cbz", Format::Zip),
+    (".7z", Format::SevenZ),
+    (".tar.z", Format::Other),
+    (".taz", Format::Other),
+    (".rar", Format::Other),
+    (".cbr", Format::Other),
+    (".iso", Format::Other),
+    (".cab", Format::Other),
+    (".deb", Format::Other),
+    (".rpm", Format::Other),
+    (".cpio", Format::Other),
+    (".wim", Format::Other),
+    (".msi", Format::Other),
+    (".dmg", Format::Other),
+    (".lzh", Format::Other),
+    (".lha", Format::Other),
+    (".arj", Format::Other),
+    (".squashfs", Format::Other),
+    (".xar", Format::Other),
+    (".chm", Format::Other),
+    (".gz", Format::Other),
+    (".bz2", Format::Other),
+    (".xz", Format::Other),
+    (".lzma", Format::Other),
+    (".z", Format::Other),
+];
+
 /// Recognizes an archive by its file name.
 pub fn detect(path: &Path) -> Option<Format> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
-    let table: [(&str, Format); 37] = [
-        (".tar.gz", Format::TarGz),
-        (".tgz", Format::TarGz),
-        (".tar.bz2", Format::TarBz2),
-        (".tbz2", Format::TarBz2),
-        (".tbz", Format::TarBz2),
-        (".tar.xz", Format::TarXz),
-        (".txz", Format::TarXz),
-        (".tar", Format::Tar),
-        (".zip", Format::Zip),
-        (".jar", Format::Zip),
-        (".apk", Format::Zip),
-        (".zipx", Format::Zip),
-        (".cbz", Format::Zip),
-        (".7z", Format::SevenZ),
-        (".tar.z", Format::Other),
-        (".taz", Format::Other),
-        (".rar", Format::Other),
-        (".cbr", Format::Other),
-        (".iso", Format::Other),
-        (".cab", Format::Other),
-        (".deb", Format::Other),
-        (".rpm", Format::Other),
-        (".cpio", Format::Other),
-        (".wim", Format::Other),
-        (".msi", Format::Other),
-        (".dmg", Format::Other),
-        (".lzh", Format::Other),
-        (".lha", Format::Other),
-        (".arj", Format::Other),
-        (".squashfs", Format::Other),
-        (".xar", Format::Other),
-        (".chm", Format::Other),
-        (".gz", Format::Other),
-        (".bz2", Format::Other),
-        (".xz", Format::Other),
-        (".lzma", Format::Other),
-        (".z", Format::Other),
-    ];
+    let table = SUFFIXES;
     table
         .iter()
         .find(|(suffix, _)| name.ends_with(suffix) && name.len() > suffix.len())
         .map(|(_, format)| *format)
+}
+
+/// Like `detect`, but only formats far can write, as Create archive needs.
+pub fn detect_writable(path: &Path) -> Option<Format> {
+    detect(path).filter(|f| !f.read_only())
 }
 
 /// Like `detect`, and also documents that are zip archives inside, such as
@@ -582,6 +590,14 @@ fn os(text: &str) -> &std::ffi::OsStr {
 }
 
 fn list_7z(path: &Path) -> io::Result<Vec<ArcEntry>> {
+    Ok(list_7z_raw(path)?
+        .into_iter()
+        .filter_map(|(_, e)| e)
+        .collect())
+}
+
+/// Each entry's name as 7-Zip gives it, with the entry when its name is safe.
+fn list_7z_raw(path: &Path) -> io::Result<Vec<(String, Option<ArcEntry>)>> {
     let text = run_7z(
         &[os("l"), os("-slt"), os("-spd"), os("--"), path.as_os_str()],
         None,
@@ -594,13 +610,13 @@ fn list_7z(path: &Path) -> io::Result<Vec<ArcEntry>> {
             mode: 0o644,
             ..Default::default()
         };
-        let mut name = None;
+        let mut raw = None;
         for line in block.lines() {
             let Some((key, value)) = line.split_once(" = ") else {
                 continue;
             };
             match key {
-                "Path" => name = safe_name(value),
+                "Path" => raw = Some(value.to_string()),
                 "Size" => entry.size = value.parse().unwrap_or(0),
                 "Modified" => entry.mtime = parse_7z_time(value),
                 "Folder" => entry.is_dir = value == "+",
@@ -613,9 +629,9 @@ fn list_7z(path: &Path) -> io::Result<Vec<ArcEntry>> {
                 _ => {}
             }
         }
-        if let Some(path) = name {
-            entry.path = path;
-            out.push(entry);
+        if let Some(raw) = raw {
+            let safe = safe_name(&raw).map(|path| ArcEntry { path, ..entry });
+            out.push((raw, safe));
         }
     }
     Ok(out)
@@ -1030,12 +1046,37 @@ fn extract_7z<U: OpUi>(
     ctx: &mut Ctx<U>,
     path: &Path,
     request: &ExtractRequest,
+    raw: Vec<(String, Option<ArcEntry>)>,
 ) -> Result<io::Result<()>, Cancelled> {
-    let all = match list_7z(path) {
-        Ok(all) => all,
-        Err(e) => return Ok(Err(e)),
-    };
-    let wanted: Vec<&ArcEntry> = all.iter().filter(|e| request.wanted(&e.path)).collect();
+    let mut wanted: Vec<ArcEntry> = Vec::new();
+    for (name, entry) in raw {
+        match entry {
+            // Unsafe names are not listed, so only extracting everything
+            // reaches them; say so rather than leave them out quietly.
+            None if request.items.is_empty() => {
+                fail(
+                    ctx,
+                    Path::new(&name),
+                    &invalid("unsafe name in the archive"),
+                )?;
+            }
+            None => {}
+            Some(entry) if !request.wanted(&entry.path) => {}
+            // 7-Zip trims list file lines and drops quotes around them, and
+            // matches its own spelling of the name, so such names cannot be
+            // asked for exactly.
+            Some(entry)
+                if entry.path != name
+                    || name.trim() != name
+                    || name.starts_with('"')
+                    || name.ends_with('"') =>
+            {
+                let error = invalid("7-Zip cannot be asked for this name exactly");
+                fail(ctx, Path::new(&name), &error)?;
+            }
+            Some(entry) => wanted.push(entry),
+        }
+    }
     let links: Vec<&str> = wanted
         .iter()
         .filter(|e| e.is_link)
@@ -1212,19 +1253,34 @@ pub fn extract<U: OpUi>(
     ui: &mut U,
 ) -> OpSummary {
     let mut ctx = Ctx::new(ui, false);
-    if let Ok(all) = list(path, format) {
-        let wanted = all.iter().filter(|e| request.wanted(&e.path));
-        for entry in wanted {
-            ctx.progress.bytes_total += entry.size;
-            ctx.progress.items_total += 1;
+    let by_7z = match format {
+        Format::SevenZ | Format::Other => true,
+        Format::Zip => zip_needs_7z(path, request) && program_exists(seven_zip()),
+        _ => false,
+    };
+    // 7-Zip is slow to list, so its listing serves both the totals and the work.
+    let listed = if by_7z {
+        list_7z_raw(path).map(|raw| {
+            let all: Vec<ArcEntry> = raw.iter().filter_map(|(_, e)| e.clone()).collect();
+            (all, Some(raw))
+        })
+    } else {
+        list(path, format).map(|all| (all, None))
+    };
+    let raw = match listed {
+        Ok((all, raw)) => {
+            for entry in all.iter().filter(|e| request.wanted(&e.path)) {
+                ctx.progress.bytes_total += entry.size;
+                ctx.progress.items_total += 1;
+            }
+            raw
         }
-    }
-    let result = match format {
-        Format::Zip if zip_needs_7z(path, request) && program_exists(seven_zip()) => {
-            extract_7z(&mut ctx, path, request)
-        }
-        Format::Zip => extract_zip(&mut ctx, path, request),
-        Format::SevenZ | Format::Other => extract_7z(&mut ctx, path, request),
+        Err(_) => None,
+    };
+    let result = match (format, raw) {
+        (_, Some(raw)) => extract_7z(&mut ctx, path, request, raw),
+        (_, None) if by_7z => Ok(Err(invalid("7-Zip could not list the archive"))),
+        (Format::Zip, None) => extract_zip(&mut ctx, path, request),
         _ => extract_tar(&mut ctx, path, format, request),
     };
     let result = report_outcome(&mut ctx, path, result);
@@ -1534,7 +1590,13 @@ pub fn add_split<U: OpUi>(
 
 /// Reads the whole archive and returns how many items it holds.
 pub fn test(path: &Path, format: Format) -> io::Result<u64> {
+    let all = ExtractRequest::default();
+    let zip_by_7z = format == Format::Zip && zip_needs_7z(path, &all);
     match format {
+        Format::Zip if zip_by_7z && program_exists(seven_zip()) => {
+            run_7z(&[os("t"), os("-spd"), os("--"), path.as_os_str()], None)?;
+            Ok(list_7z(path)?.len() as u64)
+        }
         Format::Zip => {
             let mut archive = ZipArchive::new(File::open(path)?).map_err(invalid)?;
             let count = archive.len() as u64;
@@ -2169,10 +2231,7 @@ impl Drop for ScratchDir {
 /// The name of an archive without its format's extension.
 pub fn stem(name: &str) -> &str {
     let lower = name.to_lowercase();
-    for suffix in [
-        ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".tbz", ".txz", ".tar", ".zip", ".jar",
-        ".apk", ".7z",
-    ] {
+    for (suffix, _) in SUFFIXES {
         if lower.ends_with(suffix)
             && name.len() > suffix.len()
             && name.is_char_boundary(name.len() - suffix.len())
@@ -3284,6 +3343,8 @@ mod tests {
             fs::read_to_string(dest.join("a.txt")).unwrap(),
             "x".repeat(1000)
         );
+        // Testing it, as F6 into the archive does before removing sources.
+        assert_eq!(test(&archive, Format::Zip).unwrap(), 1);
     }
 
     #[test]
@@ -3324,5 +3385,49 @@ mod tests {
         assert_eq!(detect_any(Path::new("a.rar")), Some(Format::Other));
         assert_eq!(detect_any(Path::new("a.txt")), None);
         assert!(Format::Other.read_only() && !Format::Zip.read_only());
+    }
+
+    #[test]
+    fn names_seven_zip_cannot_be_asked_for_are_reported() {
+        let d = TestDir::new("7znames");
+        let src = d.p("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("sp "), "a").unwrap();
+        fs::write(src.join("\"q\""), "b").unwrap();
+        fs::write(src.join("fine.txt"), "c").unwrap();
+        let archive = d.p("n.7z");
+        if !seven(
+            &src,
+            &[
+                "a",
+                "-bd",
+                archive.to_str().unwrap(),
+                "sp ",
+                "\"q\"",
+                "fine.txt",
+            ],
+        ) {
+            return;
+        }
+        let dest = d.p("dest");
+        let mut ui = Ui::default();
+        let summary = extract(&archive, Format::SevenZ, &all_to(&dest), &mut ui);
+        assert_eq!(ui.errors.len(), 2, "{:?}", ui.errors);
+        assert_eq!(summary.skipped, 2);
+        assert_eq!(summary.done, 1);
+        assert_eq!(fs::read_to_string(dest.join("fine.txt")).unwrap(), "c");
+    }
+
+    #[test]
+    fn create_archive_names_only_writable_formats() {
+        assert_eq!(detect_writable(Path::new("logs.gz")), None);
+        assert_eq!(
+            detect_writable(Path::new("logs.tar.gz")),
+            Some(Format::TarGz)
+        );
+        assert_eq!(stem("comics.cbz"), "comics");
+        assert_eq!(stem("backup.xz"), "backup");
+        assert_eq!(stem("a.tar.gz"), "a");
+        assert_eq!(stem("plain"), "plain");
     }
 }

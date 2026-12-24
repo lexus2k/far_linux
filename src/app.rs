@@ -2550,9 +2550,9 @@ impl App {
             return Ok(());
         }
         let target = form.text(0);
-        // The other panel's archive, unedited: add to it, as Far does.
-        if !here && target == default && self.panels[1 - self.active].archive.is_some() {
-            return self.add_to_passive(false);
+        // The other panel's archive: add to it, as Far does.
+        if let Some(folder) = self.passive_archive_folder(here, &target) {
+            return self.add_to_passive(false, folder);
         }
         if here && target == default && !sources[0].to_str().is_some() {
             // The box shows a lossy name. Unedited, it would name another file.
@@ -2608,8 +2608,8 @@ impl App {
         if target.is_empty() {
             return Ok(());
         }
-        if !here && target == default && self.panels[1 - self.active].archive.is_some() {
-            return self.add_to_passive(true);
+        if let Some(folder) = self.passive_archive_folder(here, &target) {
+            return self.add_to_passive(true, folder);
         }
         if here && target == default && !sources[0].to_str().is_some() {
             // The box shows a lossy name. Unedited, it would rename the file.
@@ -3061,7 +3061,31 @@ impl App {
     }
 
     /// F5 and F6 with an archive on the passive panel.
-    fn add_to_passive(&mut self, moving: bool) -> io::Result<()> {
+    /// The folder inside the other panel's archive that the target of F5 or
+    /// F6 names, as `file.zip:/folder`, if it names one. Anything else is a
+    /// path on disk.
+    fn passive_archive_folder(&self, here: bool, target: &str) -> Option<String> {
+        let view = self.panels[1 - self.active]
+            .archive
+            .as_ref()
+            .filter(|_| !here)?;
+        let prefix = format!("{}:", view.file.display());
+        let rest = target.strip_prefix(&prefix)?;
+        let folder = rest.trim_matches('/');
+        let safe = folder.is_empty() || archive::safe_name(folder).as_deref() == Some(folder);
+        // An unsafe folder still names the archive; adding refuses it below.
+        Some(if safe {
+            folder.to_string()
+        } else {
+            "..".to_string()
+        })
+    }
+
+    fn add_to_passive(&mut self, moving: bool, folder: String) -> io::Result<()> {
+        if folder == ".." {
+            let text = "That folder cannot be inside the archive";
+            return dialog::alert(&mut self.tui, "Add to archive", text);
+        }
         if self.refuse_nested(1 - self.active, "Add to archive")? {
             return Ok(());
         }
@@ -3072,7 +3096,7 @@ impl App {
         if sources.is_empty() {
             return Ok(());
         }
-        let (file, format, folder) = (view.file.clone(), view.format, view.folder.clone());
+        let (file, format) = (view.file.clone(), view.format);
         let verb = if moving {
             "Move to archive"
         } else {
@@ -3193,7 +3217,7 @@ impl App {
             let format = FORMATS[*chosen];
             if let Some(Field::Text { edit, .. }) = fields.get_mut(ARC_PATH) {
                 let text = edit.text();
-                if archive::detect(Path::new(&text)).is_some_and(|f| f != format) {
+                if archive::detect_writable(Path::new(&text)).is_some_and(|f| f != format) {
                     edit.set(&format!("{}.{}", archive::stem(&text), format.extension()));
                 }
             }
@@ -3210,7 +3234,7 @@ impl App {
         let level = archive::LEVELS[form.chosen(ARC_LEVEL)];
         // A name with a known extension says its format; one without gets the
         // chosen archiver's extension when Append extension is on.
-        let format = match archive::detect(Path::new(&text)) {
+        let format = match archive::detect_writable(Path::new(&text)) {
             Some(named) => named,
             None => {
                 if append {
